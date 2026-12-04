@@ -426,13 +426,15 @@ def test_main_runs_end_to_end_with_overrides(monkeypatch, tmp_path):
         ]
     )
 
-    by_params = pd.read_csv("multi_by_params.csv")
+    # 結果の CSV は実行のフォルダ（runs/<実行 ID>/）に出る（#9）
+    (run_dir,) = [p for p in (tmp_path / "runs").iterdir() if p.is_dir()]
+    by_params = pd.read_csv(run_dir / "multi_by_params.csv")
     assert len(by_params) == 4  # trailing 2 × market_filter 2
     for key in s01m.Strategy01Params.__dataclass_fields__:
         assert key in by_params.columns
     assert set(by_params["trailing"]) == {True, False}
     assert (by_params["use_tp"] == False).all()  # noqa: E712
     assert (by_params["risk_per_trade"] == 0.01).all()
-    assert os.path.isfile("multi_benchmark.csv")
-    benchmark = pd.read_csv("multi_benchmark.csv", index_col=0)
+    assert not os.path.isfile("multi_by_params.csv")
+    benchmark = pd.read_csv(run_dir / "multi_benchmark.csv", index_col=0)
     assert "strategy + 地合いフィルタ" in benchmark.columns

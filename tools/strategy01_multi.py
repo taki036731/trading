@@ -9,6 +9,10 @@ strategy01 を、ユニバースの銘柄 × パラメータグリッドで回�
     python -m tools.strategy01_multi --config configs/strategy01_multi/default.toml
     python -m tools.strategy01_multi --set trailing=true,false --set use_tp=false
     python -m tools.strategy01_multi --set universe=large5 --dry-run
+    python -m tools.strategy01_multi --set use_tp=false --note "利確なしを試す"
+
+実行するたびに runs/<実行 ID>/ を作り、結果の CSV、使った設定ファイル、実行の記録（run.json）を残し、
+runs/index.csv とスプレッドシートの Runs シートに1行追記します（#9）。
 """
 
 import argparse
@@ -22,6 +26,7 @@ from typing import Any
 
 import pandas as pd
 import pandas_ta as ta  # noqa: F401
+import vectorbt as vbt
 
 from lib import report, setup_logging
 from lib.backtester import UNIT_SHARES, Backtester
@@ -37,6 +42,7 @@ from lib.run_config import (
     parse_overrides,
     varied_keys,
 )
+from lib.run_record import RUNS_DIR, RunRecord, start_run
 from lib.strategies.exits import (
     AtrStopLoss,
     AtrTakeProfit,
@@ -65,6 +71,10 @@ DEFAULT_CONFIG = os.path.join("configs", "strategy01_multi", "default.toml")
 
 # strategy01 のシート（Chart / Orders / Trades）を上書きしないように、シート名に接頭辞を付ける
 SHEET_PREFIX = "Multi_"
+
+# 実行記録（#9）のスクリプト名（実行 ID と、試行回数を数える単位）と、一覧を追記するシート
+SCRIPT_NAME = "strategy01_multi"
+RUNS_SHEET = "Runs"
 
 
 @dataclass(frozen=True)
@@ -170,6 +180,15 @@ class RunConfig:
     grid: dict[str, list[Any]]
     portfolio: Strategy01Params
     compare: list[tuple[str, Strategy01Params]]
+
+    def as_dict(self) -> dict[str, Any]:
+        """実行記録（run.json）に残すための、全ての設定の値の dict を返します。"""
+        return {
+            "settings": dataclasses.asdict(self.settings),
+            "grid": self.grid,
+            "portfolio": dataclasses.asdict(self.portfolio),
+            "compare": [{"label": label, **dataclasses.asdict(p)} for label, p in self.compare],
+        }
 
     @property
     def num_combinations(self) -> int:
@@ -438,25 +457,30 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         metavar="KEY=VALUE",
         help="設定の上書き（複数回指定できる）。カンマ区切りでリスト。例: short=5,10 / market.short=60",
     )
+    parser.add_argument("--note", default="", help="実行のメモ（実行記録に残す）")
+    parser.add_argument(
+        "--runs-dir", default=RUNS_DIR, help=f"実行記録を置くフォルダ。既定値は {RUNS_DIR}"
+    )
     parser.add_argument(
         "--dry-run", action="store_true", help="データを読まずに、設定と組み合わせの数を表示して終わる"
     )
     return parser.parse_args(argv)
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def run_backtests(
+    config: RunConfig, record: RunRecord
+) -> tuple[dict[str, Any], dict[str, pd.DataFrame], vbt.Portfolio]:
     """
-    設定を読み込み、独立モード・資金共有モードのバックテストを実行して、結果を表示・出力します。
+    独立モード・資金共有モードのバックテストを実行し、結果を表示して、CSV を実行のフォルダに出力します。
 
     Args:
-        argv (Sequence[str] | None): コマンドライン引数（None なら sys.argv）。
-    """
-    args = parse_args(argv)
-    config = load_config(args.config, args.overrides)
-    print_config(config)
-    if args.dry_run:
-        return
+        config (RunConfig): 検証した設定。
+        record (RunRecord): 実行の記録（CSV の出力先と、データの最終日などの記録に使う）。
 
+    Returns:
+        tuple: 実行記録に残す主な指標、スプレッドシートに出力する表（シート名の接頭辞を除いた名前 -> 表）、
+            資金共有モードの Portfolio。
+    """
     settings = config.settings
     shown_params = varied_keys(config.grid) or list(config.grid)
     eval_period = {"start": settings.eval_start, "end": settings.eval_end}
@@ -469,6 +493,14 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     logger.info(
         f"組み合わせ {config.num_combinations} × 銘柄 {len(data)} = {config.num_combinations * len(data)} 回の実行"
+    )
+    # 結果はデータの時点で変わるため、銘柄ごとのデータの最終日の範囲を記録する（#9）
+    last_dates = [df.index.max() for df in data.values()]
+    record.update(
+        num_tickers=len(data),
+        num_backtests=config.num_combinations * len(data),
+        data_last_min=min(last_dates).strftime("%Y-%m-%d") if last_dates else None,
+        data_last_max=max(last_dates).strftime("%Y-%m-%d") if last_dates else None,
     )
     # TOPIX 連動 ETF。地合いフィルタの参照元と、買い持ちの比較（3'）に使う
     index_df = load_universe(
@@ -491,7 +523,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     # 業種・規模で集計できるように、ユニバースの属性を結合する。どのユニバースの結果かを CSV に残す
     summary = attach_attributes(mb.run_independent(data, **eval_period), universe)
     summary.insert(0, "universe", settings.universe)
-    summary.to_csv("multi_summary.csv", index=False)
+    summary.insert(0, "run_id", record.run_id)
+    summary.to_csv(record.path("multi_summary.csv"), index=False)
     # スプレッドシートに出力する表（シート名の接頭辞を除いた名前 -> 表）
     sheet_tables: dict[str, pd.DataFrame] = {"Summary": summary}
 
@@ -499,7 +532,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     # CSV には全てのパラメータの列を残し、表示では候補が2つ以上のパラメータだけを出す
     by_params = mb.aggregate(summary)
     by_params.insert(0, "universe", settings.universe)
-    by_params.to_csv("multi_by_params.csv", index=False)
+    by_params.insert(0, "run_id", record.run_id)
+    by_params.to_csv(record.path("multi_by_params.csv"), index=False)
     sheet_tables["ByParams"] = by_params
     print("【パラメータごとの銘柄横断集計】")
     print(
@@ -519,7 +553,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     for col in ["size", "sector"]:
         by_attr = mb.aggregate(summary, by=[col])
         by_attr.insert(0, "universe", settings.universe)
-        by_attr.to_csv(f"multi_by_{col}.csv", index=False)
+        by_attr.insert(0, "run_id", record.run_id)
+        by_attr.to_csv(record.path(f"multi_by_{col}.csv"), index=False)
         sheet_tables[f"By{col.capitalize()}"] = by_attr
     print("【パラメータ × 規模区分の集計（sharpe_median）】")
     print(
@@ -540,7 +575,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     for label, result in compared.items():
         print(f"【資金共有モードの結果（{label}）】")
         report.print_summary(result)
-    report.save_trades_csv(portfolio, "multi_portfolio_trades.csv")
+    report.save_trades_csv(portfolio, record.path("multi_portfolio_trades.csv"))
 
     # 3'. 買い持ちとの比較（#8）。同じ評価期間・初期資金・取引コストで、
     # - ユニバースの等金額の買い持ち: 銘柄の選び方（生存者バイアスを含む）を除いた、戦略だけの差を見る
@@ -557,20 +592,139 @@ def main(argv: Sequence[str] | None = None) -> None:
         f"{BENCHMARK_TICKER} 買い持ち": buy_and_hold(index_df, **bh_params),
     }
     comparison = report.print_benchmark_comparison(portfolio, benchmarks)
-    comparison.to_csv("multi_benchmark.csv")
-    sheet_tables["Benchmark"] = comparison.reset_index(names="metric")
+    comparison.to_csv(record.path("multi_benchmark.csv"))
+    benchmark_sheet = comparison.reset_index(names="metric")
+    benchmark_sheet.insert(0, "run_id", record.run_id)
+    sheet_tables["Benchmark"] = benchmark_sheet
 
-    # 4. スプレッドシートへの出力（実行するたびに同じシートを上書きする）
+    # 4. 実行記録に残す主な指標
+    results = run_results(config, by_params, comparison, shown_params)
+    return results, sheet_tables, portfolio
+
+
+def config_summary(config: RunConfig) -> dict[str, Any]:
+    """
+    実行記録の一覧（index.csv / Runs シート）に入れる、設定の要約を作ります。
+
+    スマホで見ても横に長くなりすぎないように、パラメータは「候補が2つ以上のもの」と
+    「既定値から変えた固定のもの」だけを1列の文字列にまとめます。
+    """
+    defaults = dataclasses.asdict(Strategy01Params())
+    parts = []
+    for key, values in config.grid.items():
+        if len(values) > 1:
+            parts.append(f"{key}={','.join(str(v) for v in values)}")
+        elif values[0] != defaults[key]:
+            parts.append(f"{key}={values[0]}")
+    settings = config.settings
+    return {
+        "universe": settings.universe,
+        "eval_start": settings.eval_start,
+        "eval_end": settings.eval_end or "",
+        "params": " ".join(parts),
+    }
+
+
+def run_results(
+    config: RunConfig,
+    by_params: pd.DataFrame,
+    comparison: pd.DataFrame,
+    shown_params: list[str],
+) -> dict[str, Any]:
+    """
+    実行記録に残す主な指標をまとめます。
+
+    独立モードは sharpe_median が最も高い組と、その指標。資金共有モードは口座の指標と、1306.T の買い持ちの CAGR。
+
+    Args:
+        config (RunConfig): 検証した設定。
+        by_params (pd.DataFrame): パラメータごとの銘柄横断の集計（MultiBacktester.aggregate）。
+        comparison (pd.DataFrame): 資金共有モードと買い持ちの比較表（行は指標、列は戦略・ベンチマーク）。
+        shown_params (list[str]): 候補が2つ以上のパラメータ。
+
+    Returns:
+        dict[str, Any]: 指標の名前と値。
+    """
+    results: dict[str, Any] = {}
+    ranked = by_params.dropna(subset=["sharpe_median"]).sort_values("sharpe_median", ascending=False)
+    if not ranked.empty:
+        best = ranked.iloc[0]
+        results["best_params"] = " ".join(f"{k}={best[k]}" for k in shown_params)
+        for col in ["sharpe_median", "cagr_median", "excess_cagr_median", "beat_bh_ratio"]:
+            if col in best.index:
+                results[f"best_{col}"] = best[col]
+    for metric in ["cagr", "max_drawdown", "sharpe"]:
+        results[f"portfolio_{metric}"] = comparison.loc[metric, "strategy"]
+    bh_col = f"{BENCHMARK_TICKER} 買い持ち"
+    if bh_col in comparison.columns:
+        results["bh_index_cagr"] = comparison.loc["cagr", bh_col]
+    return results
+
+
+def _append_runs_sheet(row: dict[str, Any], settings: Settings) -> None:
+    """実行記録の行を、スプレッドシートの Runs シートに追記します（出力しない設定・未設定なら何もしない）。"""
+    if settings.save_to_sheet and report.sheet_is_configured():
+        report.append_row_to_sheet(row, RUNS_SHEET)
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """
+    設定を読み込み、独立モード・資金共有モードのバックテストを実行して、結果を表示・出力します。
+
+    実行ごとに runs/<実行 ID>/ を作り、結果の CSV と実行の記録を残します（#9）。
+    設定の誤りで止まった実行は記録しません。設定の検証を通った後に失敗した実行は、
+    試行回数に数えるために status=failed で記録します。
+
+    Args:
+        argv (Sequence[str] | None): コマンドライン引数（None なら sys.argv）。
+    """
+    args = parse_args(argv)
+    config = load_config(args.config, args.overrides)
+    print_config(config)
+    if args.dry_run:
+        return
+
+    settings = config.settings
+    summary = config_summary(config)
+    record = start_run(
+        SCRIPT_NAME,
+        args.config,
+        args.overrides,
+        config=config.as_dict(),
+        note=args.note,
+        runs_dir=args.runs_dir,
+    )
+    record.update(
+        universe=settings.universe,
+        eval_start=settings.eval_start,
+        eval_end=settings.eval_end,
+        num_combinations=config.num_combinations,
+    )
+    try:
+        results, sheet_tables, portfolio = run_backtests(config, record)
+    except BaseException:
+        row = record.finish("failed", summary=summary)
+        try:
+            _append_runs_sheet(row, settings)
+        except Exception:
+            logger.exception("Runs シートへの追記に失敗しました。")
+        raise
+
+    row = record.finish("completed", results=results, summary={**summary, **results})
+    print(f"結果の出力先: {record.run_dir}（試行回数の累計: {row['cumulative_trials']}）")
+
+    # スプレッドシートへの出力（Multi_ のシートは実行するたびに上書き、Runs シートは追記）
     if not settings.save_to_sheet:
-        pass
-    elif not report.sheet_is_configured():
+        return
+    if not report.sheet_is_configured():
         logger.warning(
             "SPREADSHEET_ID が設定されていないため、スプレッドシートへの出力を飛ばしました（CSV は出力済み）。"
         )
-    else:
-        for name, table in sheet_tables.items():
-            report.save_table_to_sheet(table, f"{SHEET_PREFIX}{name}")
-        report.save_trades_to_sheet(portfolio, sheet_name=f"{SHEET_PREFIX}PortfolioTrades")
+        return
+    for name, table in sheet_tables.items():
+        report.save_table_to_sheet(table, f"{SHEET_PREFIX}{name}")
+    report.save_trades_to_sheet(portfolio, sheet_name=f"{SHEET_PREFIX}PortfolioTrades")
+    _append_runs_sheet(row, settings)
 
 
 if __name__ == "__main__":

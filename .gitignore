@@ -7,3 +7,6 @@ cread/*
 !universes/**/*.csv
 # JPX の一覧の原本は、利用規約で再配信が禁じられているため Git で管理しない（#66。tools/cache_sync.py で共有する）
 universes/source/
+
+# バックテストの実行記録（#9）。結果に株価由来の値が入るため、Git で管理しない
+runs/

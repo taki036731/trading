@@ -290,6 +290,29 @@ def save_table_to_sheet(
     logger.info(f"表（{len(df)} 行）を '{sheet_name}' シートに保存しました。")
 
 
+def append_row_to_sheet(row: dict, sheet_name: str) -> None:
+    """
+    1行（実行記録の一覧の行など）を、スプレッドシートのシートの末尾に追記します（#9）。
+
+    既存の行は消しません。見出しにない列は右に足します。NaN と ±inf は空欄にします（save_table_to_sheet と同じ理由）。
+
+    Args:
+        row (dict): 列名をキー、値を値とする辞書。
+        sheet_name (str): 追記先のシート名。
+    """
+    import lib.data_saver as ds
+
+    def clean(value):
+        if isinstance(value, np.generic):
+            value = value.item()
+        if isinstance(value, float) and not np.isfinite(value):
+            return ""
+        return "" if value is None else value
+
+    ds.append_row_to_sheet(sheet_name, {str(k): clean(v) for k, v in row.items()})
+    logger.info(f"実行記録を '{sheet_name}' シートに追記しました。")
+
+
 def sheet_is_configured() -> bool:
     """
     スプレッドシートへの出力先が設定されているかを返します。

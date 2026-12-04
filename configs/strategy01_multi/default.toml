@@ -1,0 +1,55 @@
+# strategy01_multi の既定の設定（#74）
+# python -m tools.strategy01_multi --config <このファイル> で読み込む。--set key=値 で一部だけ上書きできる
+# （例: --set short=5,10 / --set trailing=true,false / --set market.short=60）。
+# 書かなかったキーは tools/strategy01_multi.py の dataclass の既定値になる。
+
+# 検証する銘柄ユニバース（universes/<名前>.csv。#13）
+# - jpx_stratified_100: TOPIX の構成銘柄から、規模区分 × 33業種で層化して選んだ100銘柄
+# - large5: 以前の検証銘柄（大型株5銘柄）
+universe = "jpx_stratified_100"
+# 株価データを読み込み始める日（インジケーターのウォームアップ用）
+data_start = "2010-01-01"
+# 評価期間（#38）。eval_end を書かなければデータの最終日まで
+eval_start = "2016-06-25"
+# eval_end = "2025-12-31"
+# 初期資金。100万円では1単元に届かずに捨てられるエントリー注文が多いため、1,000万円（#49）
+init_cash = 10_000_000
+# 取引コスト（片道の割合）
+fees = 0.0
+slippage = 0.001
+# 結果を Google スプレッドシートにも出力するか（#64）。CSV は常に出力する
+save_to_sheet = true
+
+# 地合いフィルタの参照元（TOPIX 連動 ETF の 1306.T）
+[market]
+short = 50
+long = 200
+# 1306.T は 2015-01-05 に戻らない -90% の足があるため、それより後のデータだけを使う
+data_from = "2015-01-06"
+
+# 独立モード（銘柄ごとに別の口座）で試すパラメータ
+# 値が1つなら固定、リストなら全組み合わせを試す（グリッド）
+[params]
+short = [5, 10]             # 短期 EMA の期間
+long = [20, 50]             # 長期 EMA の期間
+tp_mult = [3, 4]            # 利確幅の ATR 倍率（use_tp = false なら使わない）
+market_filter = [false, true]  # 地合いフィルタ（1306.T の短期線 > 長期線の日だけ買う）
+sl_mult = 2                 # 損切り幅の ATR 倍率（大きくすると株数が減る）
+risk_per_trade = 0.02       # 1回の取引のリスク（資産に対する割合）
+trailing = false            # 損切りをトレーリングストップにする
+use_tp = true               # 利確を使う
+atr_period = 15             # ATR の期間
+atr_lower = 1.5             # ATR のボラティリティフィルターの下限（%）
+atr_upper = 5               # ATR のボラティリティフィルターの上限（%）
+
+# 資金共有モード（全銘柄で1つの口座）で使う1組。書かないキーは既定値（strategy01 と同じ）
+[portfolio]
+short = 5
+long = 20
+tp_mult = 4
+market_filter = false
+
+# 資金共有モードで、比較表に並べる別の組（portfolio からの差分で書く。何組でも足せる）
+[[portfolio.compare]]
+label = "strategy + 地合いフィルタ"
+market_filter = true

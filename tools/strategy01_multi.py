@@ -1,5 +1,24 @@
+"""
+strategy01 を、ユニバースの銘柄 × パラメータグリッドで回します。
+
+条件は設定ファイル（TOML。既定値は configs/strategy01_multi/default.toml）で渡し、
+`--set` で一部だけ上書きできます（#74）。
+
+使い方:
+    python -m tools.strategy01_multi
+    python -m tools.strategy01_multi --config configs/strategy01_multi/default.toml
+    python -m tools.strategy01_multi --set trailing=true,false --set use_tp=false
+    python -m tools.strategy01_multi --set universe=large5 --dry-run
+"""
+
+import argparse
+import dataclasses
 import logging
-from functools import partial
+import os
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Any
 
 import pandas as pd
 import pandas_ta as ta  # noqa: F401
@@ -7,7 +26,17 @@ import pandas_ta as ta  # noqa: F401
 from lib import report, setup_logging
 from lib.backtester import UNIT_SHARES, Backtester
 from lib.benchmark import BENCHMARK_TICKER, buy_and_hold, equal_weight_buy_and_hold
-from lib.multi_backtester import MultiBacktester, load_universe
+from lib.multi_backtester import MultiBacktester, expand_param_grid, load_universe
+from lib.run_config import (
+    ConfigError,
+    apply_overrides,
+    build_dataclass,
+    build_grid,
+    check_unknown_keys,
+    load_toml,
+    parse_overrides,
+    varied_keys,
+)
 from lib.strategies.exits import (
     AtrStopLoss,
     AtrTakeProfit,
@@ -31,60 +60,260 @@ from lib.universe import attach_attributes, data_from_map, load_universe_file, u
 # python -m で実行すると __name__ が "__main__" になるため、tools のロガー設定が効く名前を固定で付ける
 logger = logging.getLogger("tools.strategy01_multi")
 
-# 検証する銘柄ユニバース（universes/<名前>.csv。#13）
-# - jpx_stratified_100: TOPIX の構成銘柄から、規模区分 × 33業種で層化して選んだ100銘柄（tools/build_universe.py）
-# - large5: 以前の検証銘柄（大型株5銘柄）
-# 資金共有モードで同じ日に買いが重なった場合は、サイズの小さい順に先着。サイズが同じならファイルの行の順
-UNIVERSE_NAME = "jpx_stratified_100"
+# 既定の設定ファイル
+DEFAULT_CONFIG = os.path.join("configs", "strategy01_multi", "default.toml")
 
-# 検証するパラメータの候補（全組み合わせを実行する）
-PARAM_GRID = {
-    "short": [5, 10],
-    "long": [20, 50],
-    "tp_mult": [3, 4],
-    # 地合いフィルタ（TOPIX 連動 ETF の50日線 > 200日線の日だけ買う）の有無
-    "market_filter": [False, True],
-}
-
-# 地合いフィルタの参照元（lib.benchmark の TOPIX 連動 ETF）の移動平均の期間
-MARKET_SHORT = 50
-MARKET_LONG = 200
-# 参照元のデータを使い始める日。1306.T は 2015-01-05 に、戻らない -90% の足がある（#70 で警告だけにしている）。
-# その前後をまたぐと200日線が壊れるため、それより後のデータだけを使う。
-# 200日線が計算できるのは、ここから200営業日後（2015年10月ごろ）からで、それより前は買わない
-MARKET_DATA_FROM = "2015-01-06"
-
-# 評価期間の開始日。データはインジケーターのウォームアップのために、これより前から取得する（#38）
-EVAL_START = "2016-06-25"
-
-# 初期資金（独立モードの各口座と、資金共有モードの口座全体に共通）
-# Backtester の既定値（100万円）では、1単元に届かずに捨てられるエントリー注文が多く、
-# 戦略の差ではなく「注文が通ったか」の差が結果に出ていたため、1,000万円にしている（#49）
-INIT_CASH = 10_000_000.0
-
-# 結果を Google スプレッドシートにも出力するか（#64）。CSV は常に出力する
-# 出力先は .env の SPREADSHEET_ID / CREDENTIALS_FILE。未設定なら警告してシートへの出力だけを飛ばす
 # strategy01 のシート（Chart / Orders / Trades）を上書きしないように、シート名に接頭辞を付ける
-SAVE_TO_SHEET = True
 SHEET_PREFIX = "Multi_"
 
 
+@dataclass(frozen=True)
+class Strategy01Params:
+    """
+    strategy01 の戦略のパラメータ（設定ファイルの [params] / [portfolio]）。
+
+    既定値は strategy01 と同じです。設定ファイルで省略したパラメータは、この値になります。
+
+    Attributes:
+        short (int): 短期 EMA の期間。
+        long (int): 長期 EMA の期間。
+        tp_mult (float): 利確幅の ATR 倍率（use_tp が False なら使わない）。
+        market_filter (bool): True の場合、地合いフィルタ（TOPIX 連動 ETF の短期線 > 長期線の日だけ買う）を
+            エントリーの条件に足します。決済には使いません。
+        sl_mult (float): 損切り幅の ATR 倍率。RiskPercentageSizer は損切り幅で株数を決めるので、
+            大きくするとポジションは小さくなります。
+        risk_per_trade (float): 1回の取引で取るリスク（損切りに掛かったときの損失）の、資産に対する割合。
+        trailing (bool): True の場合、損切りをトレーリングストップにします。
+        use_tp (bool): False の場合、利確を使いません。
+        atr_period (int): ATR の期間。
+        atr_lower (float): ATR のボラティリティフィルターの下限（ATR / 終値の %）。
+        atr_upper (float): ATR のボラティリティフィルターの上限（ATR / 終値の %）。
+    """
+
+    short: int = 5
+    long: int = 20
+    tp_mult: float = 4.0
+    market_filter: bool = False
+    sl_mult: float = 2.0
+    risk_per_trade: float = 0.02
+    trailing: bool = False
+    use_tp: bool = True
+    atr_period: int = 15
+    atr_lower: float = 1.5
+    atr_upper: float = 5.0
+
+
+@dataclass(frozen=True)
+class MarketSettings:
+    """
+    地合いフィルタの参照元（lib.benchmark の TOPIX 連動 ETF）の設定（設定ファイルの [market]）。
+
+    Attributes:
+        short (int): 短期 SMA の期間。
+        long (int): 長期 SMA の期間。
+        data_from (str): 参照元のデータを使い始める日。1306.T は 2015-01-05 に、戻らない -90% の足がある
+            （#70 で警告だけにしている）。その前後をまたぐと長期線が壊れるため、それより後のデータだけを使う。
+            長期線が計算できるのは、ここから long 営業日後からで、それより前は買わない。
+    """
+
+    short: int = 50
+    long: int = 200
+    data_from: str = "2015-01-06"
+
+
+@dataclass(frozen=True)
+class Settings:
+    """
+    実行全体の設定（設定ファイルの最上位のキーと [market]）。
+
+    Attributes:
+        universe (str): 検証する銘柄ユニバース（universes/<名前>.csv。#13）。
+            資金共有モードで同じ日に買いが重なった場合は、サイズの小さい順に先着。サイズが同じならファイルの行の順。
+        data_start (str): 株価データを読み込み始める日（インジケーターのウォームアップ用に、評価期間より前から読む）。
+        eval_start (str): 評価期間の開始日（#38）。
+        eval_end (str | None): 評価期間の終了日。None ならデータの最終日まで。
+        init_cash (float): 初期資金（独立モードの各口座と、資金共有モードの口座全体に共通）。
+            Backtester の既定値（100万円）では、1単元に届かずに捨てられるエントリー注文が多いため、
+            1,000万円にしている（#49）。
+        fees (float): 手数料（片道の割合）。
+        slippage (float): スリッページ（片道の割合）。
+        save_to_sheet (bool): 結果を Google スプレッドシートにも出力するか（#64）。CSV は常に出力する。
+            出力先は .env の SPREADSHEET_ID / CREDENTIALS_FILE。未設定なら警告してシートへの出力だけを飛ばす。
+        market (MarketSettings): 地合いフィルタの参照元の設定。
+    """
+
+    universe: str = "jpx_stratified_100"
+    data_start: str = "2010-01-01"
+    eval_start: str = "2016-06-25"
+    eval_end: str | None = None
+    init_cash: float = 10_000_000.0
+    fees: float = 0.0
+    slippage: float = 0.001
+    save_to_sheet: bool = True
+    market: MarketSettings = field(default_factory=MarketSettings)
+
+
+@dataclass(frozen=True)
+class RunConfig:
+    """
+    読み込んで検証した設定。
+
+    Attributes:
+        settings (Settings): 実行全体の設定。
+        grid (dict[str, list[Any]]): 独立モードで試すパラメータグリッド（[params]）。
+        portfolio (Strategy01Params): 資金共有モードで使う1組（[portfolio]）。
+        compare (list[tuple[str, Strategy01Params]]): 資金共有モードで比較表に並べる別の組と、その名前
+            （[[portfolio.compare]]。portfolio からの差分で指定する）。
+    """
+
+    settings: Settings
+    grid: dict[str, list[Any]]
+    portfolio: Strategy01Params
+    compare: list[tuple[str, Strategy01Params]]
+
+    @property
+    def num_combinations(self) -> int:
+        """グリッドの組み合わせの数。"""
+        n = 1
+        for values in self.grid.values():
+            n *= len(values)
+        return n
+
+
+def _check_date(value: str | None, key: str) -> date | None:
+    """YYYY-MM-DD の日付の文字列を確かめて date にします。"""
+    if value is None:
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError as e:
+        raise ConfigError(f"エラー: {key} は YYYY-MM-DD の日付で指定してください: {value!r}") from e
+
+
+def validate_params(params: Strategy01Params, where: str) -> None:
+    """
+    パラメータの1組が、意味のある値の組み合わせかを確かめます。
+
+    Args:
+        params (Strategy01Params): 確かめるパラメータ。
+        where (str): エラーに表示する場所。
+
+    Raises:
+        ConfigError: 範囲の外の値、矛盾する組み合わせがある場合。
+    """
+    problems = []
+    if params.short <= 0 or params.long <= 0:
+        problems.append("short / long は 1 以上")
+    if params.short >= params.long:
+        problems.append(f"short（{params.short}）は long（{params.long}）より小さく")
+    if params.tp_mult <= 0:
+        problems.append("tp_mult は 0 より大きく")
+    if params.sl_mult <= 0:
+        problems.append("sl_mult は 0 より大きく")
+    if not 0 < params.risk_per_trade <= 1:
+        problems.append("risk_per_trade は 0 より大きく 1 以下")
+    if params.atr_period <= 0:
+        problems.append("atr_period は 1 以上")
+    if params.atr_lower < 0 or params.atr_lower >= params.atr_upper:
+        problems.append(
+            f"atr_lower（{params.atr_lower}）は 0 以上で atr_upper（{params.atr_upper}）より小さく"
+        )
+    if problems:
+        raise ConfigError(f"エラー: {where} の値を直してください: {'、'.join(problems)}してください。")
+
+
+def validate_settings(settings: Settings) -> None:
+    """
+    実行全体の設定を確かめます（ユニバースのファイルがあるかも確かめる）。
+
+    Raises:
+        ConfigError: 範囲の外の値、矛盾する組み合わせ、ユニバースのファイルがない場合。
+    """
+    data_start = _check_date(settings.data_start, "data_start")
+    eval_start = _check_date(settings.eval_start, "eval_start")
+    eval_end = _check_date(settings.eval_end, "eval_end")
+    _check_date(settings.market.data_from, "market.data_from")
+    assert data_start is not None and eval_start is not None
+    problems = []
+    if eval_start < data_start:
+        problems.append("eval_start は data_start 以降に")
+    if eval_end is not None and eval_end <= eval_start:
+        problems.append("eval_end は eval_start より後に")
+    if settings.init_cash <= 0:
+        problems.append("init_cash は 0 より大きく")
+    if settings.fees < 0 or settings.slippage < 0:
+        problems.append("fees / slippage は 0 以上に")
+    if not 0 < settings.market.short < settings.market.long:
+        problems.append("market.short は 1 以上で market.long より小さく")
+    if problems:
+        raise ConfigError(f"エラー: 設定の値を直してください: {'、'.join(problems)}してください。")
+    path = universe_path(settings.universe)
+    if not os.path.isfile(path):
+        raise ConfigError(f"エラー: ユニバース {settings.universe} のファイル {path} が見つかりません。")
+
+
+def load_config(path: str, overrides: Sequence[str] = ()) -> RunConfig:
+    """
+    設定ファイルを読み込み、`--set` の上書きを反映して、検証した設定を返します。
+
+    Args:
+        path (str): 設定ファイルのパス。
+        overrides (Sequence[str]): `--set` で渡された `key=値` の文字列。
+
+    Returns:
+        RunConfig: 検証した設定。
+
+    Raises:
+        ConfigError: 設定に問題がある場合（データを読む前に止めるため）。
+    """
+    top_level_keys = [f.name for f in dataclasses.fields(Settings)]
+    data = apply_overrides(
+        load_toml(path), parse_overrides(overrides), top_level_keys, default_section="params"
+    )
+    check_unknown_keys(data, [*top_level_keys, "params", "portfolio"], "設定ファイルの最上位")
+
+    params_data = data.pop("params", {})
+    portfolio_data = dict(data.pop("portfolio", {}))
+    compare_data = portfolio_data.pop("compare", [])
+
+    settings = build_dataclass(Settings, data, "")
+    validate_settings(settings)
+
+    grid = build_grid(Strategy01Params, params_data, "params")
+    for combo in expand_param_grid(grid):
+        validate_params(Strategy01Params(**combo), f"params の組み合わせ {combo}")
+
+    portfolio = build_dataclass(Strategy01Params, portfolio_data, "portfolio")
+    validate_params(portfolio, "portfolio")
+
+    if not isinstance(compare_data, list):
+        raise ConfigError("エラー: portfolio.compare は [[portfolio.compare]] で指定してください。")
+    compare = []
+    for i, item in enumerate(compare_data):
+        where = f"portfolio.compare[{i}]"
+        if not isinstance(item, dict) or not isinstance(item.get("label"), str):
+            raise ConfigError(f"エラー: {where} には label（比較表での名前）を文字列で指定してください。")
+        diff = {k: v for k, v in item.items() if k != "label"}
+        merged = build_dataclass(
+            Strategy01Params, {**dataclasses.asdict(portfolio), **diff}, where
+        )
+        validate_params(merged, where)
+        compare.append((item["label"], merged))
+
+    return RunConfig(settings=settings, grid=grid, portfolio=portfolio, compare=compare)
+
+
 def build_strategy(
-    short: int = 5,
-    long: int = 20,
-    tp_mult: float = 4,
-    market_filter: bool = False,
+    params: Strategy01Params,
+    settings: Settings,
     market_df: pd.DataFrame | None = None,
 ) -> Backtester:
     """
-    strategy01 の戦略を、パラメータを差し替えられる形で作ります。
+    strategy01 の戦略を、パラメータに合わせて作ります。
 
     Args:
-        short (int): 短期 EMA の期間。
-        long (int): 長期 EMA の期間。
-        tp_mult (float): 利確幅の ATR 倍率。
-        market_filter (bool): True の場合、地合いフィルタ（参照元の MARKET_SHORT 日線 >
-            MARKET_LONG 日線の日だけ買う）をエントリーの条件に足します。決済には使いません。
+        params (Strategy01Params): 戦略のパラメータ。
+        settings (Settings): 実行全体の設定（初期資金・取引コスト・地合いフィルタの参照元の期間）。
         market_df (pd.DataFrame | None): 地合いフィルタの参照元（TOPIX 連動 ETF）の株価データ。
 
     Returns:
@@ -93,19 +322,23 @@ def build_strategy(
     Raises:
         ValueError: market_filter が True なのに market_df がない場合。
     """
-    indicators: list[AbstractIndicator] = [MAIndicator("EMA", short, long), ATRIndicator(15)]
+    indicators: list[AbstractIndicator] = [
+        MAIndicator("EMA", params.short, params.long),
+        ATRIndicator(params.atr_period),
+    ]
     entries: list[AbstractSignal] = [
         GoldenCrossSignal(),
-        ATRConditionSignal(lower=1.5, upper=5),
+        ATRConditionSignal(lower=params.atr_lower, upper=params.atr_upper),
     ]
-    if market_filter:
+    if params.market_filter:
         if market_df is None:
             raise ValueError("エラー: 地合いフィルタを使うには、参照元の株価データ（market_df）が必要です。")
+        market = settings.market
         indicators.append(
             ExternalIndicator(
                 market_df,
                 MAIndicator(
-                    "SMA", MARKET_SHORT, MARKET_LONG, short_col="mkt_short_ma", long_col="mkt_long_ma"
+                    "SMA", market.short, market.long, short_col="mkt_short_ma", long_col="mkt_long_ma"
                 ),
                 name=BENCHMARK_TICKER,
             )
@@ -115,11 +348,33 @@ def build_strategy(
         indicators=indicators,
         entries=entries,
         exits=[DeadCrossSignal()],
-        tp=AtrTakeProfit(tp_mult),
-        sl=AtrStopLoss(2),
-        position_sizer=RiskPercentageSizer(0.02),
-        init_cash=INIT_CASH,
+        tp=AtrTakeProfit(params.tp_mult) if params.use_tp else None,
+        sl=AtrStopLoss(params.sl_mult, is_trailing=params.trailing),
+        position_sizer=RiskPercentageSizer(params.risk_per_trade),
+        init_cash=settings.init_cash,
+        fees=settings.fees,
+        slippage=settings.slippage,
     )
+
+
+def make_factory(
+    settings: Settings, market_df: pd.DataFrame | None = None
+) -> Callable[..., Backtester]:
+    """
+    MultiBacktester に渡す factory（パラメータをキーワード引数で受け取って Backtester を返す関数）を作ります。
+
+    Args:
+        settings (Settings): 実行全体の設定。
+        market_df (pd.DataFrame | None): 地合いフィルタの参照元の株価データ。
+
+    Returns:
+        Callable[..., Backtester]: factory。
+    """
+
+    def factory(**params: Any) -> Backtester:
+        return build_strategy(Strategy01Params(**params), settings, market_df)
+
+    return factory
 
 
 def lot_cost_table(data: dict[str, pd.DataFrame], init_cash: float) -> pd.DataFrame:
@@ -148,29 +403,85 @@ def lot_cost_table(data: dict[str, pd.DataFrame], init_cash: float) -> pd.DataFr
     return pd.DataFrame.from_dict(rows, orient="index")
 
 
-if __name__ == "__main__":
-    setup_logging()
-    pd.set_option("display.width", 200)
-    pd.set_option("display.max_columns", 30)
+def print_config(config: RunConfig) -> None:
+    """読み込んだ設定と、グリッドの組み合わせの数を表示します（--dry-run でも表示する）。"""
+    print("【実行の設定】")
+    for key, value in dataclasses.asdict(config.settings).items():
+        print(f"  {key}: {value}")
+    print("【パラメータ】（候補が2つ以上のものを、全組み合わせで試す）")
+    for key, values in config.grid.items():
+        mark = "*" if len(values) > 1 else " "
+        print(f" {mark}{key}: {values if len(values) > 1 else values[0]}")
+    print(f"【資金共有モード】 {dataclasses.asdict(config.portfolio)}")
+    for label, params in config.compare:
+        diff = {
+            k: v for k, v in dataclasses.asdict(params).items()
+            if getattr(config.portfolio, k) != v
+        }
+        print(f"  比較: {label} {diff}")
+    print(f"組み合わせの数: {config.num_combinations}")
 
-    universe = load_universe_file(universe_path(UNIVERSE_NAME))
-    report.print_universe_note(universe, UNIVERSE_NAME)
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """コマンドライン引数を読みます。"""
+    parser = argparse.ArgumentParser(
+        description="strategy01 を、ユニバースの銘柄 × パラメータグリッドで回します。"
+    )
+    parser.add_argument(
+        "--config", default=DEFAULT_CONFIG, help=f"設定ファイル（TOML）のパス。既定値は {DEFAULT_CONFIG}"
+    )
+    parser.add_argument(
+        "--set",
+        dest="overrides",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="設定の上書き（複数回指定できる）。カンマ区切りでリスト。例: short=5,10 / market.short=60",
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true", help="データを読まずに、設定と組み合わせの数を表示して終わる"
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """
+    設定を読み込み、独立モード・資金共有モードのバックテストを実行して、結果を表示・出力します。
+
+    Args:
+        argv (Sequence[str] | None): コマンドライン引数（None なら sys.argv）。
+    """
+    args = parse_args(argv)
+    config = load_config(args.config, args.overrides)
+    print_config(config)
+    if args.dry_run:
+        return
+
+    settings = config.settings
+    shown_params = varied_keys(config.grid) or list(config.grid)
+    eval_period = {"start": settings.eval_start, "end": settings.eval_end}
+
+    universe = load_universe_file(universe_path(settings.universe))
+    report.print_universe_note(universe, settings.universe)
     # 上場前のデータが壊れている銘柄は、ユニバースの data_from の日から使う（#70）
     data = load_universe(
-        universe["ticker"], start="2010-01-01", data_from=data_from_map(universe)
+        universe["ticker"], start=settings.data_start, data_from=data_from_map(universe)
+    )
+    logger.info(
+        f"組み合わせ {config.num_combinations} × 銘柄 {len(data)} = {config.num_combinations * len(data)} 回の実行"
     )
     # TOPIX 連動 ETF。地合いフィルタの参照元と、買い持ちの比較（3'）に使う
     index_df = load_universe(
-        [BENCHMARK_TICKER], start="2010-01-01", data_from={BENCHMARK_TICKER: MARKET_DATA_FROM}
+        [BENCHMARK_TICKER],
+        start=settings.data_start,
+        data_from={BENCHMARK_TICKER: settings.market.data_from},
     ).get(BENCHMARK_TICKER)
     if index_df is None:
         raise RuntimeError(f"{BENCHMARK_TICKER} のデータが取得できないため、地合いフィルタを検証できません。")
-    factory = partial(build_strategy, market_df=index_df)
-    mb = MultiBacktester(factory, PARAM_GRID)
+    mb = MultiBacktester(make_factory(settings, index_df), config.grid)
 
     # 0. 初期資金に対する1単元の金額（高い銘柄はエントリー注文が捨てられやすい）
-    init_cash = build_strategy().init_cash
-    lot_costs = lot_cost_table(data, init_cash)
+    lot_costs = lot_cost_table(data, settings.init_cash)
     print("【1単元の金額（初期資金に対する割合）】")
     print(lot_costs)
     for ticker in lot_costs.index[lot_costs["max_ratio"] > 1]:
@@ -178,61 +489,70 @@ if __name__ == "__main__":
 
     # 1. 銘柄 × パラメータごとに独立して実行
     # 業種・規模で集計できるように、ユニバースの属性を結合する。どのユニバースの結果かを CSV に残す
-    summary = attach_attributes(mb.run_independent(data, start=EVAL_START), universe)
-    summary.insert(0, "universe", UNIVERSE_NAME)
+    summary = attach_attributes(mb.run_independent(data, **eval_period), universe)
+    summary.insert(0, "universe", settings.universe)
     summary.to_csv("multi_summary.csv", index=False)
     # スプレッドシートに出力する表（シート名の接頭辞を除いた名前 -> 表）
     sheet_tables: dict[str, pd.DataFrame] = {"Summary": summary}
 
     # 2. パラメータごとに銘柄横断で集計（多くの銘柄で安定しているかを見る）
+    # CSV には全てのパラメータの列を残し、表示では候補が2つ以上のパラメータだけを出す
     by_params = mb.aggregate(summary)
-    by_params.insert(0, "universe", UNIVERSE_NAME)
+    by_params.insert(0, "universe", settings.universe)
     by_params.to_csv("multi_by_params.csv", index=False)
     sheet_tables["ByParams"] = by_params
     print("【パラメータごとの銘柄横断集計】")
-    print(by_params.sort_values("sharpe_median", ascending=False))
+    print(
+        by_params.drop(columns=[k for k in config.grid if k not in shown_params]).sort_values(
+            "sharpe_median", ascending=False
+        )
+    )
     # 銘柄ごとの買い持ちとの比較（#8）。beat_bh_ratio は、買い持ちより CAGR が高かった銘柄の割合
     print("【パラメータごとの、銘柄ごとの買い持ちとの比較】")
     print(
         by_params[
-            [*PARAM_GRID, "cagr_median", "bh_cagr_median", "excess_cagr_median", "beat_bh_ratio"]
+            [*shown_params, "cagr_median", "bh_cagr_median", "excess_cagr_median", "beat_bh_ratio"]
         ].sort_values("excess_cagr_median", ascending=False)
     )
 
     # 2'. パラメータ × 規模区分・業種で集計（特定の規模・業種だけで効いていないかを見る）
     for col in ["size", "sector"]:
         by_attr = mb.aggregate(summary, by=[col])
-        by_attr.insert(0, "universe", UNIVERSE_NAME)
+        by_attr.insert(0, "universe", settings.universe)
         by_attr.to_csv(f"multi_by_{col}.csv", index=False)
         sheet_tables[f"By{col.capitalize()}"] = by_attr
     print("【パラメータ × 規模区分の集計（sharpe_median）】")
     print(
         mb.aggregate(summary, by=["size"])
-        .pivot_table(index=list(PARAM_GRID), columns="size", values="sharpe_median", sort=False)
+        .pivot_table(index=shown_params, columns="size", values="sharpe_median", sort=False)
     )
 
-    # 3. 資金共有モード（strategy01 と同じパラメータで、全銘柄を1つの口座で運用）
-    portfolio_params = {"short": 5, "long": 20, "tp_mult": 4}
+    # 3. 資金共有モード（全銘柄を1つの口座で運用）。比較の組は 3' の比較表に並べる
     portfolio = mb.run_portfolio(
-        data, params={**portfolio_params, "market_filter": False}, start=EVAL_START
+        data, params=dataclasses.asdict(config.portfolio), **eval_period
     )
-    # 地合いフィルタありの資金共有モード（3' の比較表に並べる）
-    filtered_portfolio = mb.run_portfolio(
-        data, params={**portfolio_params, "market_filter": True}, start=EVAL_START
-    )
+    compared = {
+        label: mb.run_portfolio(data, params=dataclasses.asdict(params), **eval_period)
+        for label, params in config.compare
+    }
     print("【資金共有モードの結果】")
     report.print_summary(portfolio)
-    print("【資金共有モードの結果（地合いフィルタあり）】")
-    report.print_summary(filtered_portfolio)
+    for label, result in compared.items():
+        print(f"【資金共有モードの結果（{label}）】")
+        report.print_summary(result)
     report.save_trades_csv(portfolio, "multi_portfolio_trades.csv")
 
     # 3'. 買い持ちとの比較（#8）。同じ評価期間・初期資金・取引コストで、
     # - ユニバースの等金額の買い持ち: 銘柄の選び方（生存者バイアスを含む）を除いた、戦略だけの差を見る
     # - TOPIX 連動 ETF の買い持ち: 市場全体の追い風を除いても勝っているかを見る
-    reference = build_strategy()
-    bh_params = {"start": EVAL_START, "init_cash": reference.init_cash, **reference.cost_params}
+    bh_params = {
+        **eval_period,
+        "init_cash": settings.init_cash,
+        "fees": settings.fees,
+        "slippage": settings.slippage,
+    }
     benchmarks = {
-        "strategy + 地合いフィルタ": filtered_portfolio,
+        **compared,
         "ユニバース等金額 買い持ち": equal_weight_buy_and_hold(data, **bh_params),
         f"{BENCHMARK_TICKER} 買い持ち": buy_and_hold(index_df, **bh_params),
     }
@@ -241,7 +561,7 @@ if __name__ == "__main__":
     sheet_tables["Benchmark"] = comparison.reset_index(names="metric")
 
     # 4. スプレッドシートへの出力（実行するたびに同じシートを上書きする）
-    if not SAVE_TO_SHEET:
+    if not settings.save_to_sheet:
         pass
     elif not report.sheet_is_configured():
         logger.warning(
@@ -251,3 +571,14 @@ if __name__ == "__main__":
         for name, table in sheet_tables.items():
             report.save_table_to_sheet(table, f"{SHEET_PREFIX}{name}")
         report.save_trades_to_sheet(portfolio, sheet_name=f"{SHEET_PREFIX}PortfolioTrades")
+
+
+if __name__ == "__main__":
+    setup_logging()
+    pd.set_option("display.width", 200)
+    pd.set_option("display.max_columns", 30)
+    try:
+        main()
+    except ConfigError as e:
+        # 設定の誤りは、トレースバックなしでメッセージだけを出して終わる
+        raise SystemExit(str(e)) from None

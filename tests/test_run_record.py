@@ -14,7 +14,16 @@ import pytest
 
 import lib.data_saver as ds
 from lib import report, run_record
-from lib.run_record import INDEX_NAME, JST, append_index, git_info, start_run, to_jsonable
+from lib.run_record import (
+    INDEX_NAME,
+    JST,
+    append_index,
+    count_trials,
+    git_info,
+    runner_info,
+    start_run,
+    to_jsonable,
+)
 from tools import strategy01_multi as s01m
 
 from .test_run_config import DEFAULT_CONFIG, _fake_load_universe, _use_repo_universes
@@ -100,6 +109,56 @@ def test_finish_writes_record_and_counts_trials_per_script(tmp_path, config_file
     assert list(index["cumulative_trials"]) == [16, 20, 3, 22]
 
 
+def test_finish_uses_larger_of_index_and_other_trials(tmp_path, config_file, fixed_clock):
+    """
+    外から渡した試行回数（Runs シートの合計など）と index.csv の合計の大きい方に、
+    この実行の組み合わせの数を足して累計にすることをテスト（#75。Actions では index.csv が毎回空のため）
+    """
+    runs_dir = str(tmp_path / "runs")
+
+    def run(n: int, other: int) -> int:
+        record = start_run("demo", config_file, [], config={}, runs_dir=runs_dir)
+        record.update(num_combinations=n)
+        return record.finish("completed", other_trials=other)["cumulative_trials"]
+
+    assert run(4, 0) == 4  # index.csv だけ
+    assert run(4, 30) == 34  # シートの方が多い（Actions の実行が入っている）
+    assert run(4, 2) == 12  # index.csv の方が多い（シートに出さなかった実行がある）
+
+
+def test_count_trials_counts_same_script():
+    """同じスクリプトの組み合わせの数だけを合計し、数値でない値・列のない表は 0 として数えることをテスト"""
+    table = pd.DataFrame(
+        {"script": ["demo", "other", "demo", "demo"], "num_combinations": [16, 3, "", "4"]}
+    )
+    assert count_trials(table, "demo") == 20
+    assert count_trials(pd.DataFrame(), "demo") == 0
+
+
+def test_runner_info(monkeypatch):
+    """GitHub Actions では actions と実行の URL、それ以外では local を返すことをテスト"""
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    assert runner_info() == ("local", None)
+
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.com")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/data")
+    monkeypatch.setenv("GITHUB_RUN_ID", "123")
+    assert runner_info() == ("actions", "https://github.com/owner/data/actions/runs/123")
+
+
+def test_start_run_records_runner(tmp_path, config_file, monkeypatch):
+    """実行した場所と Actions の URL が run.json と一覧の行に残ることをテスト"""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/data")
+    monkeypatch.setenv("GITHUB_RUN_ID", "123")
+    record = start_run("demo", config_file, [], config={}, runs_dir=str(tmp_path / "runs"))
+    assert record.data["runner"] == "actions"
+    row = record.finish("completed")
+    assert row["runner"] == "actions"
+    assert row["ci_run_url"].endswith("/owner/data/actions/runs/123")
+
+
 def test_append_index_adds_new_columns(tmp_path):
     """前の行にない列は右に足され、前の行は空欄になることをテスト"""
     append_index(str(tmp_path), {"run_id": "a", "x": 1})
@@ -159,6 +218,10 @@ class _FakeWorksheet:
         assert len(values) <= self.col_count
         self.rows.append(list(values))
 
+    def get_all_records(self):
+        header = self.rows[0]
+        return [dict(zip(header, row + [""] * (len(header) - len(row)))) for row in self.rows[1:]]
+
 
 class _FakeSpreadsheet:
     def __init__(self):
@@ -192,6 +255,20 @@ def test_append_row_to_sheet_creates_header_and_adds_columns(monkeypatch):
         ["b", "", "", "x"],
     ]
     assert book.sheets["Runs"].col_count == 4
+
+
+def test_read_sheet_table(monkeypatch):
+    """Runs シートを表で読めること、シートがなければ空の表になることをテスト"""
+    book = _FakeSpreadsheet()
+    monkeypatch.setattr(ds, "_spreadsheet", book)
+    monkeypatch.setattr(ds, "_initialize", lambda: None)
+    assert report.read_sheet_table("Runs").empty
+
+    report.append_row_to_sheet({"script": "demo", "num_combinations": 16}, "Runs")
+    report.append_row_to_sheet({"script": "demo", "num_combinations": 4, "note": "x"}, "Runs")
+    table = report.read_sheet_table("Runs")
+    assert list(table.columns) == ["script", "num_combinations", "note"]
+    assert count_trials(table, "demo") == 20
 
 
 def _run_main(tmp_path, monkeypatch, *extra: str):
@@ -265,6 +342,30 @@ def test_main_records_failed_run(tmp_path, monkeypatch):
     index = pd.read_csv(tmp_path / "runs" / INDEX_NAME)
     assert list(index["status"]) == ["failed"]
     assert list(index["cumulative_trials"]) == [4]
+
+
+def test_main_counts_trials_from_runs_sheet(tmp_path, monkeypatch):
+    """
+    シートに出す設定なら、Runs シートの試行回数も数えて累計にすること（#75）と、
+    シートを読めなくても実行は止まらず index.csv だけで数えることをテスト
+    """
+    monkeypatch.setattr(s01m.report, "sheet_is_configured", lambda: True)
+    monkeypatch.setattr(s01m.report, "save_table_to_sheet", lambda *a, **k: None)
+    monkeypatch.setattr(s01m.report, "save_trades_to_sheet", lambda *a, **k: None)
+    appended: list[dict] = []
+    monkeypatch.setattr(s01m.report, "append_row_to_sheet", lambda row, name: appended.append(row))
+    sheet = pd.DataFrame({"script": [s01m.SCRIPT_NAME, "other"], "num_combinations": [30, 100]})
+    monkeypatch.setattr(s01m.report, "read_sheet_table", lambda name: sheet)
+
+    _run_main(tmp_path, monkeypatch, "--set", "save_to_sheet=true")
+    assert appended[-1]["cumulative_trials"] == 34
+
+    def broken(name):
+        raise RuntimeError("API error")
+
+    monkeypatch.setattr(s01m.report, "read_sheet_table", broken)
+    _run_main(tmp_path, monkeypatch, "--set", "save_to_sheet=true")
+    assert appended[-1]["cumulative_trials"] == 8  # index.csv の 4 + 4
 
 
 def test_main_does_not_record_config_errors_or_dry_run(tmp_path, monkeypatch):

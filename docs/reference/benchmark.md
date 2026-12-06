@@ -1,0 +1,3 @@
+# ベンチマーク
+
+::: lib.benchmark

@@ -1,3 +1,7 @@
+"""
+移動平均線のインジケーター。
+"""
+
 from typing import Literal
 
 import pandas as pd

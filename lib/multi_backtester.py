@@ -1,3 +1,10 @@
+"""
+複数銘柄 × パラメータグリッドの一括検証。
+
+銘柄ごとに独立した口座で実行する run_independent() と、全銘柄で1つの口座を使う run_portfolio()、
+結果を銘柄横断で集計する aggregate() があります。
+"""
+
 import itertools
 import logging
 from collections.abc import Callable, Iterable, Mapping

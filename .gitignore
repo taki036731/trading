@@ -10,3 +10,7 @@ universes/source/
 
 # バックテストの実行記録（#9）。結果に株価由来の値が入るため、Git で管理しない
 runs/
+
+# ドキュメントのビルド結果（zensical build）
+site/
+.cache/

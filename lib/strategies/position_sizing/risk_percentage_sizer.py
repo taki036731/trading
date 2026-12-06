@@ -1,3 +1,7 @@
+"""
+資産に対するリスク割合でサイズを決めるポジションサイジング。
+"""
+
 import pandas as pd
 from vectorbt.portfolio.enums import SizeType
 
@@ -44,7 +48,7 @@ class RiskPercentageSizer(AbstractPositionSizer):
 
         Args:
             df (pd.DataFrame): 'Close' カラムを含むデータフレーム。
-            **kwargs: 'sl_pct' (pd.Series) が必須。エントリ時点の損切り幅（比率）。
+            **kwargs (Any): 'sl_pct' (pd.Series) が必須。エントリ時点の損切り幅（比率）。
 
         Returns:
             pd.Series: ポジションサイズ（資産に対する比率）。損切り幅が NaN または 0 以下の日は NaN。

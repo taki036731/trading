@@ -1,3 +1,14 @@
+"""
+基準となるサンプル戦略 strategy01 を、7203.T（トヨタ）で実行します。
+
+EMA 5/20 のクロス、ATR のボラティリティフィルター、ATR ベースの損切り/利確、リスク割合サイジングを組み合わせ、
+7203.T と 1306.T の買い持ちと並べて表示します。新しい戦略スクリプトを作るときのテンプレートです。
+
+使い方:
+    python -m tools.strategy01
+    TRADING_DATA_MODE=offline python -m tools.strategy01
+"""
+
 import pandas_ta as ta  # noqa: F401
 
 from lib import data_loader as dl

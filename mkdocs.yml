@@ -1,0 +1,118 @@
+# ドキュメントサイトの設定。Zensical（Material for MkDocs の後継）でビルドする。
+# ローカルでの確認:
+#   uv pip install --system -r docs/requirements.txt
+#   zensical serve
+# main への push で .github/workflows/docs.yml が GitHub Pages にデプロイする
+site_name: trading ドキュメント
+site_description: vectorbt ベースの日本株バックテストフレームワークの使い方とリファレンス
+site_url: https://taki036731.github.io/trading/
+repo_url: https://github.com/taki036731/trading
+repo_name: taki036731/trading
+edit_uri: edit/main/docs/
+docs_dir: docs
+
+# docs/ にあるが、サイトには載せないファイル（GitHub Actions の雛形と、内容が古い初期の仕様書）
+exclude_docs: |
+  workflows/
+  spec.md
+  requirements.txt
+
+theme:
+  name: material
+  language: ja
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - search.highlight
+    - content.code.copy
+    - content.action.edit
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/brightness-7
+        name: ダークモードにする
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/brightness-4
+        name: ライトモードにする
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.snippets
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+
+plugins:
+  - search
+  - mkdocstrings:
+      default_handler: python
+      locale: ja
+      handlers:
+        python:
+          paths: [.]
+          options:
+            docstring_style: google
+            docstring_options:
+              # "Returns:" の "型: 説明" を、名前ではなく型として読む
+              returns_named_value: false
+            docstring_section_style: table
+            show_source: true
+            show_root_heading: true
+            show_root_full_path: false
+            show_symbol_type_heading: true
+            show_symbol_type_toc: true
+            show_signature_annotations: true
+            separate_signature: true
+            signature_crossrefs: true
+            members_order: source
+            # 先頭が _ のもの（内部実装）は載せない。抽象クラスの _calculate() だけは、
+            # サブクラスで実装する場所なので各ページで個別に指定する
+            filters: ["!^_"]
+            merge_init_into_class: true
+            show_if_no_docstring: false
+            heading_level: 2
+
+nav:
+  - ホーム: index.md
+  - 使い方:
+      - 環境構築とデータの準備: manual/setup.md
+      - はじめてのバックテスト: manual/quickstart.md
+      - 戦略を組み立てる: manual/components.md
+      - 部品を自作する: manual/custom_components.md
+      - 複数銘柄・パラメータグリッド: manual/multi.md
+      - 結果の見方と実行記録: manual/results.md
+      - 株価データとユニバース: manual/data.md
+      - GitHub Actions から実行する: actions_backtest.md
+      - Google Drive への自動アップロード: rclone_github_actions_setup.md
+  - 戦略:
+      - strategy01 売買ルール: strategy01.md
+  - API リファレンス:
+      - reference/index.md
+      - バックテスト本体: reference/backtester.md
+      - 複数銘柄: reference/multi_backtester.md
+      - インジケーター: reference/indicators.md
+      - シグナル: reference/signals.md
+      - 損切り・利確: reference/exits.md
+      - ポジションサイジング: reference/position_sizing.md
+      - 成績の指標: reference/metrics.md
+      - ベンチマーク: reference/benchmark.md
+      - 結果の出力: reference/report.md
+      - 株価データ: reference/data.md
+      - ユニバース: reference/universe.md
+      - 実行の設定と記録: reference/run.md
+      - その他: reference/misc.md

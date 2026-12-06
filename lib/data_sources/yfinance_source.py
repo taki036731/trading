@@ -1,3 +1,7 @@
+"""
+yfinance から株価データを取得する取得元。
+"""
+
 import pandas as pd
 import yfinance as yf
 

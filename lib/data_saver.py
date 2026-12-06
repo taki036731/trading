@@ -1,3 +1,10 @@
+"""
+DataFrame を Google スプレッドシートに書き込む・読み込む（gspread）。
+
+スプレッドシートの ID と認証情報は、環境変数 SPREADSHEET_ID と、CREDENTIALS_FILE または
+GOOGLE_CREDENTIALS_JSON から、初めて使うときに読み込みます。
+"""
+
 import json
 import logging
 import os

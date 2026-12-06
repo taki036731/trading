@@ -1,0 +1,101 @@
+# バックテストを GitHub Actions で実行するワークフローの雛形（#75）
+#
+# private のデータ用リポジトリ（taki036731/trading-data）の .github/workflows/backtest.yml にコピーして使う。
+# trading（public）の .github/workflows/ には置かない（Actions のログが公開され、取引の価格などが見えるため）。
+# 準備と使い方は docs/actions_backtest.md を参照。
+name: Backtest
+
+on:
+  workflow_dispatch:
+    inputs:
+      config:
+        description: "設定ファイル（configs/ からの相対パス）"
+        required: true
+        default: "strategy01_multi/default.toml"
+      set:
+        description: "設定の上書き（スペース区切り。例: trailing=true,false universe=large5）"
+        required: false
+        default: ""
+      ref:
+        description: "trading のブランチ・タグ・commit"
+        required: true
+        default: "main"
+      note:
+        description: "実行のメモ（Runs シートに残る）"
+        required: false
+        default: ""
+
+# 同時に1つだけ実行する（Multi_ のシートの上書きがぶつかるため）。後から起動したものは待つ
+concurrency:
+  group: backtest
+  cancel-in-progress: false
+
+# 同じリポジトリのリリース（株価キャッシュ）を読むだけ
+permissions:
+  contents: read
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      # trading は public なので、トークンなしで checkout できる
+      - name: trading のチェックアウト
+        uses: actions/checkout@v4
+        with:
+          repository: taki036731/trading
+          ref: ${{ inputs.ref }}
+
+      # Dev Container・trading の CI と同じ Python のバージョン
+      - name: Python のセットアップ
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: uv のセットアップ
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: requirements.txt
+
+      - name: 依存パッケージの導入
+        run: uv pip install --system -r requirements.txt
+
+      # このリポジトリのリリース（cache-latest）から株価キャッシュを取ってくる（#66）
+      - name: 株価キャッシュの取得
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRADING_DATA_REPO: ${{ github.repository }}
+        run: python -m tools.cache_sync pull
+
+      # 入力は ${{ }} で run に直接埋め込まず、環境変数で渡す（入力の文字列がシェルとして実行されないように）
+      - name: バックテスト
+        env:
+          TRADING_DATA_MODE: offline
+          SPREADSHEET_ID: ${{ secrets.SPREADSHEET_ID }}
+          GOOGLE_CREDENTIALS_JSON: ${{ secrets.GOOGLE_CREDENTIALS_JSON }}
+          CONFIG: ${{ inputs.config }}
+          SET: ${{ inputs.set }}
+          NOTE: ${{ inputs.note }}
+        run: |
+          # configs/ の下の .toml だけを受け付ける（.. や絶対パス、記号を含むものは拒否）
+          if [[ "$CONFIG" == *..* || "$CONFIG" == /* || ! "$CONFIG" =~ ^[A-Za-z0-9._/-]+\.toml$ ]]; then
+            echo "::error::config が不正です（configs/ からの相対パスの .toml を指定してください）: $CONFIG"
+            exit 1
+          fi
+          args=(--config "configs/$CONFIG" --note "$NOTE")
+          read -ra sets <<< "$SET"
+          for s in "${sets[@]}"; do
+            args+=(--set "$s")
+          done
+          python -m tools.strategy01_multi "${args[@]}"
+
+      # 実行の記録と結果の CSV（runs/<実行 ID>/）を残す。private なので artifact に置いてよい（#9）
+      - name: 実行記録のアップロード
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runs-${{ github.run_id }}
+          path: runs/
+          retention-days: 90
+          if-no-files-found: ignore

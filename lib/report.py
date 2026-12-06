@@ -313,6 +313,21 @@ def append_row_to_sheet(row: dict, sheet_name: str) -> None:
     logger.info(f"実行記録を '{sheet_name}' シートに追記しました。")
 
 
+def read_sheet_table(sheet_name: str) -> pd.DataFrame:
+    """
+    スプレッドシートのシートを、1行目を見出しとした表で読みます（実行記録の Runs シートなど。#75）。
+
+    Args:
+        sheet_name (str): 読み込むシート名。
+
+    Returns:
+        pd.DataFrame: シートの表。シートがない・空なら空の DataFrame。
+    """
+    import lib.data_saver as ds
+
+    return pd.DataFrame(ds.read_sheet_records(sheet_name))
+
+
 def sheet_is_configured() -> bool:
     """
     スプレッドシートへの出力先が設定されているかを返します。

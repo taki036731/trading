@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 
@@ -7,6 +8,9 @@ from dotenv import load_dotenv
 from gspread_dataframe import set_with_dataframe
 
 _logger = logging.getLogger(__name__)
+
+# サービスアカウントの JSON の中身を渡す環境変数（GitHub Actions 用。#75）
+CREDENTIALS_JSON_ENV = "GOOGLE_CREDENTIALS_JSON"
 
 # 内部状態
 _spreadsheet = None
@@ -18,6 +22,7 @@ def _initialize():
 
     .envファイルから環境変数を読み込み、サービスアカウントの認証情報を使用して
     指定されたスプレッドシートを開きます。既に初期化済みの場合はスキップします。
+    認証情報の読み込み方は _open_client() を参照してください。
 
     Raises:
         ValueError: 環境変数 SPREADSHEET_ID が設定されていない場合に発生します。
@@ -29,17 +34,44 @@ def _initialize():
 
         # 環境変数を取得
         spreadsheet_id = os.getenv("SPREADSHEET_ID")
-        credentials_file = os.getenv(
-            "CREDENTIALS_FILE", "credentials.json"
-        )  # デフォルト値も指定可能
-
         if not spreadsheet_id:
             raise ValueError("環境変数 SPREADSHEET_ID が設定されていません。")
 
         _logger.info("Googleスプレッドシートへの接続を初期化しています...")
-        gc = gspread.service_account(filename=credentials_file)
+        gc = _open_client()
         _spreadsheet = gc.open_by_key(spreadsheet_id)
         _logger.info("接続が完了しました。")
+
+
+def _open_client() -> gspread.Client:
+    """
+    サービスアカウントの認証情報で、gspread のクライアントを作ります。
+
+    環境変数 GOOGLE_CREDENTIALS_JSON（サービスアカウントの JSON の中身）があればそれを使い（#75。
+    GitHub Actions の Secrets から渡すため）、なければ CREDENTIALS_FILE（既定値は credentials.json）の
+    ファイルを読みます。両方あれば GOOGLE_CREDENTIALS_JSON を優先します。
+
+    Returns:
+        gspread.Client: 認証済みのクライアント。
+
+    Raises:
+        ValueError: GOOGLE_CREDENTIALS_JSON が JSON のオブジェクトとして読めない場合
+            （鍵がログに出ないよう、メッセージに中身は入れません）。
+    """
+    credentials_json = os.getenv(CREDENTIALS_JSON_ENV)
+    if credentials_json:
+        try:
+            info = json.loads(credentials_json)
+        except json.JSONDecodeError:
+            raise ValueError(f"環境変数 {CREDENTIALS_JSON_ENV} を JSON として読めません。") from None
+        if not isinstance(info, dict):
+            raise ValueError(f"環境変数 {CREDENTIALS_JSON_ENV} が JSON のオブジェクトではありません。")
+        _logger.info(f"環境変数 {CREDENTIALS_JSON_ENV} の認証情報を使います。")
+        return gspread.service_account_from_dict(info)
+
+    credentials_file = os.getenv("CREDENTIALS_FILE", "credentials.json")
+    _logger.info("CREDENTIALS_FILE の認証情報を使います。")
+    return gspread.service_account(filename=credentials_file)
 
 
 def is_configured() -> bool:
@@ -129,6 +161,32 @@ def append_row_to_sheet(sheet_name: str, row: dict) -> None:
     values = [row.get(name, "") for name in header]
     worksheet.append_row(values, value_input_option=gspread.utils.ValueInputOption.raw)
     _logger.info(f"'{sheet_name}' シートに1行追記しました。")
+
+
+def read_sheet_records(sheet_name: str) -> list[dict]:
+    """
+    指定されたシートの全ての行を、1行目を見出しとした辞書のリストで読みます。
+
+    Args:
+        sheet_name (str): 読み込むシート名。
+
+    Returns:
+        list[dict]: 1行1つの辞書。シートがない・空なら空のリスト。
+
+    Raises:
+        ValueError: スプレッドシートの初期化に失敗した場合に発生します。
+    """
+    _initialize()
+    if _spreadsheet is None:
+        raise ValueError("Spreadsheet has not been initialized.")
+
+    try:
+        worksheet = _spreadsheet.worksheet(sheet_name)
+    except gspread.exceptions.WorksheetNotFound:
+        return []
+    if not worksheet.row_values(1):
+        return []
+    return worksheet.get_all_records()
 
 
 def _ensure_cols(worksheet, cols: int) -> None:

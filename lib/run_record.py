@@ -5,6 +5,8 @@
 結果の CSV もこのフォルダに出すと、どの設定・コード・データの時点で出した結果かが後から分かります。
 あわせて、1実行1行の一覧を `runs/index.csv` に追記し、同じスクリプトで試した組み合わせの数の累計
 （`cumulative_trials`。多重検定の補正に使う試行回数）を数えます。
+GitHub Actions のように `runs/` が毎回空になる環境のため、累計は外から渡した試行回数
+（スプレッドシートの Runs シートで数えたものなど）と、一覧で数えたものの大きい方にできます（#75）。
 
 `runs/` は Git に入れません（結果に株価由来の値が入り、このリポジトリは public のため）。
 
@@ -127,6 +129,7 @@ class RunRecord:
         status: RunStatus,
         results: Mapping[str, Any] | None = None,
         summary: Mapping[str, Any] | None = None,
+        other_trials: int = 0,
     ) -> dict[str, Any]:
         """
         実行を終え、run.json を書き出して、一覧（index.csv）に1行追記します。
@@ -135,6 +138,9 @@ class RunRecord:
             status (RunStatus): "completed" か "failed"。
             results (Mapping[str, Any] | None): run.json の results に入れる主な指標。
             summary (Mapping[str, Any] | None): 一覧の行に足す項目（設定の要約や主な指標）。
+            other_trials (int): 一覧（index.csv）の外で数えた、これまでの試行回数（Runs シートの合計など）。
+                一覧で数えた回数とこれの大きい方に、この実行の組み合わせの数を足して累計にする（#75。
+                GitHub Actions では index.csv が毎回空のため）。
 
         Returns:
             dict[str, Any]: 一覧に追記した行（スプレッドシートの Runs シートにも同じ行を書く）。
@@ -147,7 +153,7 @@ class RunRecord:
 
         script = self.data.get("script")
         num_combinations = self.data.get("num_combinations")
-        previous = previous_trials(self.runs_dir, script)
+        previous = max(previous_trials(self.runs_dir, script), int(other_trials))
         row: dict[str, Any] = {
             "run_id": self.run_id,
             "script": script,
@@ -156,6 +162,8 @@ class RunRecord:
             "finished_at": self.data["finished_at"],
             "commit": str(self.data.get("commit", ""))[:12],
             "dirty": self.data.get("dirty"),
+            "runner": self.data.get("runner"),
+            "ci_run_url": self.data.get("ci_run_url"),
             "note": self.data.get("note", ""),
             "num_combinations": num_combinations,
             "cumulative_trials": previous + int(num_combinations or 0),
@@ -175,7 +183,20 @@ def previous_trials(runs_dir: str, script: Any) -> int:
     index_path = os.path.join(runs_dir, INDEX_NAME)
     if not os.path.isfile(index_path):
         return 0
-    index = pd.read_csv(index_path)
+    return count_trials(pd.read_csv(index_path), script)
+
+
+def count_trials(index: pd.DataFrame, script: Any) -> int:
+    """
+    一覧の表（index.csv や Runs シート）から、同じスクリプトで試した組み合わせの数の合計を返します。
+
+    Args:
+        index (pd.DataFrame): 一覧の表（`script` 列と `num_combinations` 列を使う）。
+        script (Any): スクリプト名。
+
+    Returns:
+        int: 組み合わせの数の合計。列がなければ 0。
+    """
     if "script" not in index.columns or "num_combinations" not in index.columns:
         return 0
     same = index[index["script"] == script]
@@ -191,6 +212,22 @@ def append_index(runs_dir: str, row: Mapping[str, Any]) -> None:
     if os.path.isfile(index_path):
         new = pd.concat([pd.read_csv(index_path), new], ignore_index=True)
     new.to_csv(index_path, index=False)
+
+
+def runner_info() -> tuple[str, str | None]:
+    """
+    どこで実行したか（`actions` / `local`）と、GitHub Actions なら実行のページの URL を返します（#75）。
+
+    Returns:
+        tuple[str, str | None]: (実行した場所, Actions の実行の URL。Actions でなければ None)。
+    """
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return "local", None
+    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+    repo = os.environ.get("GITHUB_REPOSITORY")
+    run_id = os.environ.get("GITHUB_RUN_ID")
+    url = f"{server}/{repo}/actions/runs/{run_id}" if repo and run_id else None
+    return "actions", url
 
 
 def _new_run_id(runs_dir: str, script: str, started_at: datetime) -> str:
@@ -235,6 +272,7 @@ def start_run(
     shutil.copyfile(config_path, os.path.join(run_dir, CONFIG_COPY_NAME))
 
     commit, dirty = git_info()
+    runner, ci_run_url = runner_info()
     # 再現用のコマンド。コピーした設定ファイルと同じ --set を、記録した commit で実行すれば同じ条件になる
     copied = f"{runs_dir}/{run_id}/{CONFIG_COPY_NAME}"
     command = " ".join(
@@ -248,6 +286,8 @@ def start_run(
         "started_at": started_at.isoformat(timespec="seconds"),
         "commit": commit,
         "dirty": dirty,
+        "runner": runner,
+        "ci_run_url": ci_run_url,
         "config_path": config_path,
         "overrides": list(overrides),
         "command": command,

@@ -42,7 +42,7 @@ from lib.run_config import (
     parse_overrides,
     varied_keys,
 )
-from lib.run_record import RUNS_DIR, RunRecord, start_run
+from lib.run_record import RUNS_DIR, RunRecord, count_trials, start_run
 from lib.strategies.exits import (
     AtrStopLoss,
     AtrTakeProfit,
@@ -661,6 +661,24 @@ def run_results(
     return results
 
 
+def _sheet_trials(settings: Settings) -> int:
+    """
+    スプレッドシートの Runs シートから、このスクリプトのこれまでの試行回数を数えます（#75）。
+
+    GitHub Actions では runs/index.csv が毎回空になるため、累計はこれと index.csv の大きい方にします。
+    出力しない設定・未設定なら 0。読み込みに失敗しても実行は止めず、警告して 0 を返します（index.csv だけで数える）。
+    """
+    if not (settings.save_to_sheet and report.sheet_is_configured()):
+        return 0
+    try:
+        return count_trials(report.read_sheet_table(RUNS_SHEET), SCRIPT_NAME)
+    except Exception:
+        logger.warning(
+            "Runs シートから試行回数を読めませんでした。runs/index.csv だけで数えます。", exc_info=True
+        )
+        return 0
+
+
 def _append_runs_sheet(row: dict[str, Any], settings: Settings) -> None:
     """実行記録の行を、スプレッドシートの Runs シートに追記します（出力しない設定・未設定なら何もしない）。"""
     if settings.save_to_sheet and report.sheet_is_configured():
@@ -703,14 +721,19 @@ def main(argv: Sequence[str] | None = None) -> None:
     try:
         results, sheet_tables, portfolio = run_backtests(config, record)
     except BaseException:
-        row = record.finish("failed", summary=summary)
+        row = record.finish("failed", summary=summary, other_trials=_sheet_trials(settings))
         try:
             _append_runs_sheet(row, settings)
         except Exception:
             logger.exception("Runs シートへの追記に失敗しました。")
         raise
 
-    row = record.finish("completed", results=results, summary={**summary, **results})
+    row = record.finish(
+        "completed",
+        results=results,
+        summary={**summary, **results},
+        other_trials=_sheet_trials(settings),
+    )
     print(f"結果の出力先: {record.run_dir}（試行回数の累計: {row['cumulative_trials']}）")
 
     # スプレッドシートへの出力（Multi_ のシートは実行するたびに上書き、Runs シートは追記）

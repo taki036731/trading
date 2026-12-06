@@ -1,3 +1,10 @@
+"""
+株価データの取得とキャッシュ。
+
+fetch_stock_data() が取得元（既定値は yfinance）から株価を取得し、data/<取得元の名前>/<ticker>.parquet に
+差分更新でキャッシュします。取得モード（auto / offline / refresh）は引数か環境変数 TRADING_DATA_MODE で決まります。
+"""
+
 import json
 import logging
 import os

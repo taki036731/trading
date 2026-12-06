@@ -1,3 +1,7 @@
+"""
+シグナルの基底クラス。
+"""
+
 from abc import ABC, abstractmethod
 from typing import ClassVar
 
@@ -29,7 +33,7 @@ class AbstractSignal(ABC):
         シグナルのパラメータを初期化します。
 
         Args:
-            **kwargs: シグナル判定に使用する任意のパラメータ。
+            **kwargs (Any): シグナル判定に使用する任意のパラメータ。
         """
         self.params = kwargs
 

@@ -1,0 +1,3 @@
+# ドキュメントのビルド用（本体の requirements.txt とは分ける。docstring は静的解析で読むため、本体の依存は要らない）
+zensical==0.1.5
+mkdocstrings-python==2.0.11

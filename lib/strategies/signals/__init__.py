@@ -1,3 +1,9 @@
+"""
+エントリー/エグジットの条件を bool の Series で返すシグナル。
+
+複数のシグナルを Backtester に渡すと、AND で結合されます。
+"""
+
 from .abstract_signal import AbstractSignal
 from .atr_condition_signal import ATRConditionSignal
 from .column_above_signal import ColumnAboveSignal

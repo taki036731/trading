@@ -52,6 +52,13 @@ npx -y pyright@1.1.408
 ```
 pandas の型は `pandas-stubs`(Pylance の同梱スタブと同じバージョン)で解決する。`pyrightconfig.json` があるため、エディタの Pylance も VS Code 側の型チェックモードの設定ではなく、このファイルを使う。
 
+ドキュメントサイト(使い方マニュアルと、docstring から生成する API リファレンス)のビルドと確認(設定は `mkdocs.yml`。Zensical + mkdocstrings):
+```bash
+uv pip install --system -r docs/requirements.txt
+zensical serve        # http://localhost:8000/trading/ で確認
+zensical build --clean
+```
+
 リント/フォーマットのコマンドは未設定(`pyproject.toml` / `ruff.toml` なし)。Dev Container に VS Code 拡張の `ruff` は入っている。
 
 ## 作業ルール
@@ -154,5 +161,7 @@ DataLoader (lib/data_loader.py) -> Indicators -> Signals -> Exits (SL/TP) -> Pos
 
 - `.github/workflows/merge-code.yml` は `main` への push ごとに、全ての `*.py` / `*.sql` を結合して `latest_code.md` を作り、`rclone` で Google Drive にアップロードする(Gemini に読ませる用)。CI ではない
 - `docs/workflows/backtest.yml` は、スマホの GitHub アプリからバックテストを起動するワークフローの雛形(#75)。public の trading では Actions のログが公開されるため、private の `trading-data` の `.github/workflows/` に手作業でコピーして使う(trading では動かない)。trading を checkout し、同じリポジトリのリリースからキャッシュを `cache_sync pull` して、`TRADING_DATA_MODE=offline` で `tools.strategy01_multi` を実行する。入力は環境変数で渡す(シェルに直接埋め込まない)。準備と使い方は `docs/actions_backtest.md`
+- `.github/workflows/docs.yml` は、ドキュメントサイトを Zensical でビルドし、`main` への push と手動実行のときに GitHub Pages(https://taki036731.github.io/trading/)へデプロイする(PR ではビルドの確認だけ)。原稿は `docs/`(使い方は `docs/manual/`、API リファレンスは `docs/reference/` の `::: モジュール名` から mkdocstrings が生成)。public のサイトなので、株価由来の値や結果は載せない
+- docstring は API リファレンスにそのまま載るため、Google 形式(`Args:` / `Returns:` / `Raises:`、引数は `名前 (型): 説明`、`**kwargs (Any):`)で書く。モジュールの先頭にも docstring を書く。新しいモジュールを足したら、`docs/reference/` の該当ページ(と `mkdocs.yml` の `nav`)にも足す。使い方が変わる変更では `docs/manual/` も更新する
 - `.github/workflows/test.yml` は `main` への push、全ての PR、手動実行のときに、`pytest` と `pyright` を実行する(CI)。`pyright` は `pytest` が失敗しても実行する
 - 認証情報(`SPREADSHEET_ID`、`CREDENTIALS_FILE`)は `.env`(gitignore 済み)にある。`cread/` には Google サービスアカウントの JSON 認証ファイルがある(gitignore 済み)

@@ -1,3 +1,7 @@
+"""
+日付が範囲内かを判定するシグナル。
+"""
+
 import datetime as dt
 
 import pandas as pd

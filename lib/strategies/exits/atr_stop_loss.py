@@ -1,3 +1,7 @@
+"""
+ATR に基づく損切り。
+"""
+
 from pandas import DataFrame
 from pandas.core.api import Series
 

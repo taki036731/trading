@@ -1,3 +1,7 @@
+"""
+損切りの基底クラス。
+"""
+
 from abc import ABC, abstractmethod
 
 import pandas as pd
@@ -16,7 +20,7 @@ class AbstractStopLoss(ABC):
 
         Args:
             is_trailing (bool): トレイリングストップとして扱う場合は True。デフォルトは False。
-            **kwargs: その他のパラメータ。
+            **kwargs (Any): その他のパラメータ。
         """
         self.params = kwargs
         self.is_trailing = is_trailing

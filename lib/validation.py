@@ -1,3 +1,7 @@
+"""
+部品の入力の検証。
+"""
+
 from collections.abc import Iterable
 
 import pandas as pd

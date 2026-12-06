@@ -1,3 +1,7 @@
+"""
+ATR に基づく利確。
+"""
+
 from pandas import DataFrame
 from pandas.core.api import Series
 

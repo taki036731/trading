@@ -1,3 +1,7 @@
+"""
+ポジションサイジングの基底クラス。
+"""
+
 from abc import ABC, abstractmethod
 
 import pandas as pd
@@ -27,7 +31,7 @@ class AbstractPositionSizer(ABC):
             size_type (int): vectorbtのSizeType。Amount(0), Value(1), Percent(2)など。
             max_size (float | None): ポジションサイズの上限。単位は size_type に従います
                 （Percent なら現金に対する割合、Amount なら株数）。None の場合は上限なし。
-            **kargs: その他のパラメータ。
+            **kargs (Any): その他のパラメータ。
 
         Raises:
             ValueError: max_size が 0 以下の場合。
@@ -55,7 +59,7 @@ class AbstractPositionSizer(ABC):
 
         Args:
             df (pd.DataFrame): 株価データ。
-            **kwargs: 計算に必要な追加情報（損切り幅 'sl_pct' など）。
+            **kwargs (Any): 計算に必要な追加情報（損切り幅 'sl_pct' など）。
 
         Returns:
             pd.Series: 各時点のポジションサイズ。
@@ -68,7 +72,7 @@ class AbstractPositionSizer(ABC):
 
         Args:
             df (pd.DataFrame): 株価データ。
-            **kwargs: _calculate に渡される追加引数。
+            **kwargs (Any): _calculate に渡される追加引数。
 
         Returns:
             pd.Series: ポジションサイズのSeries（max_size で上限を切ったもの）。

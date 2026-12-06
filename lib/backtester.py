@@ -1,3 +1,10 @@
+"""
+1銘柄のバックテストを実行する Backtester と、vectorbt に渡す入力一式 PreparedSignals。
+
+インジケーター → シグナル → 損切り/利確 → ポジションサイジングの順に計算し、
+日本株向けの約定ルール（100株単元、翌日始値での約定、ロングのみ）で vectorbt.Portfolio.from_signals を呼びます。
+"""
+
 import datetime as dt
 import logging
 from dataclasses import dataclass, fields, replace

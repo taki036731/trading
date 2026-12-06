@@ -1,3 +1,7 @@
+"""
+利確の基底クラス。
+"""
+
 from abc import ABC, abstractmethod
 
 import pandas as pd
@@ -15,7 +19,7 @@ class AbstractTakeProfit(ABC):
         AbstractTakeProfit を初期化します。
 
         Args:
-            **kwargs: その他のパラメータ。
+            **kwargs (Any): その他のパラメータ。
         """
         self.params = kwargs
 

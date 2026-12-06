@@ -1,3 +1,7 @@
+"""
+ある列が別の列より大きい間ずっと True になるシグナル（フィルター用）。
+"""
+
 import pandas as pd
 
 from .abstract_signal import AbstractSignal

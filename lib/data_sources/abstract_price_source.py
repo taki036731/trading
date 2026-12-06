@@ -1,3 +1,7 @@
+"""
+株価データの取得元の基底クラス。
+"""
+
 from abc import ABC, abstractmethod
 
 import pandas as pd

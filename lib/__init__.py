@@ -1,3 +1,9 @@
+"""
+バックテストフレームワークの本体のパッケージ。
+
+エントリーポイントのスクリプトでは、ログを出す前に setup_logging() を1回呼びます。
+"""
+
 import json
 import logging
 import logging.config

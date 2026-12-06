@@ -1,3 +1,7 @@
+"""
+ATR の比率（ボラティリティ）が範囲内かを判定するシグナル。
+"""
+
 import pandas as pd
 import pandas_ta as ta  # noqa: F401
 

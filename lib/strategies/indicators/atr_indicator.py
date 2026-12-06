@@ -1,3 +1,7 @@
+"""
+ATR（Average True Range）のインジケーター。
+"""
+
 import pandas as pd
 import pandas_ta as ta  # noqa: F401
 

@@ -1,3 +1,7 @@
+"""
+インジケーターの基底クラス。
+"""
+
 from abc import ABC, abstractmethod
 
 import pandas as pd
@@ -16,7 +20,7 @@ class AbstractIndicator(ABC):
         アルゴリズムのパラメータを初期化します。
 
         Args:
-            **kwargs: 各戦略固有のパラメータ（例: 短期移動平均の期間、RSIの閾値など）。
+            **kwargs (Any): 各戦略固有のパラメータ（例: 短期移動平均の期間、RSIの閾値など）。
         """
         self.params = kwargs
 

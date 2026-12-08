@@ -34,6 +34,7 @@ graph LR
 | 自分の戦略を組み立てたい | [戦略を組み立てる](manual/components.md)、[部品を自作する](manual/custom_components.md) |
 | 多くの銘柄・パラメータで検証したい | [複数銘柄・パラメータグリッド](manual/multi.md) |
 | 結果の数字の意味を知りたい | [結果の見方と実行記録](manual/results.md) |
+| 設定(地合いフィルタなど)がどう効いたかを見たい | [設定ごとの効果を見る](manual/effects.md) |
 | クラスや関数の引数を調べたい | [API リファレンス](reference/index.md) |
 
 !!! warning "結果を見るときの注意"

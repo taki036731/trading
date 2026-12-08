@@ -1,0 +1,5 @@
+# Streamlit の設定（tools/effects_viewer.py 用）
+
+[browser]
+# 利用状況の統計を Streamlit に送らない
+gatherUsageStats = false

@@ -10,6 +10,7 @@ Google Sheets への書き込みは lib.data_saver（gspread）に依存しま�
 """
 
 import logging
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
@@ -17,6 +18,10 @@ import vectorbt as vbt
 
 from lib.metrics import ACCOUNT_METRIC_COLUMNS, account_metrics, portfolio_stats
 from lib.universe import SURVIVORSHIP_NOTE, has_survivorship_bias
+
+if TYPE_CHECKING:
+    # plotly は trade_chart() の中で import する（表示・CSV だけのときに読み込まないため）
+    import plotly.graph_objects as go
 
 logger = logging.getLogger(__name__)
 
@@ -340,6 +345,204 @@ def sheet_is_configured() -> bool:
     import lib.data_saver as ds
 
     return ds.is_configured()
+
+
+# 決済の理由ごとのマーカーの色（lib.trade_inspect の EXIT_*）
+_EXIT_COLORS = {"損切り": "#d62728", "利確": "#2ca02c", "売りシグナル": "#ff7f0e", "不明": "#000000"}
+
+
+def _segments(lines: pd.DataFrame, col: str) -> tuple[list, list]:
+    """トレードごとのラインを、トレードの間を None で区切った1本の折れ線の x / y にします。"""
+    xs: list = []
+    ys: list = []
+    for _, group in lines.groupby("trade_id", sort=True):
+        xs.extend([*group["time"], None])
+        ys.extend([*group[col], None])
+    return xs, ys
+
+
+def trade_chart(
+    portfolio: vbt.Portfolio,
+    df: pd.DataFrame,
+    trades: pd.DataFrame,
+    lines: pd.DataFrame,
+    signals: pd.DataFrame | None = None,
+    title: str = "",
+    atr_band: tuple[float, float] | None = None,
+) -> "go.Figure":
+    """
+    1銘柄の売買を確認するチャート（plotly）を作ります。
+
+    上段はローソク足・移動平均・売買の点・トレードごとの SL / TP のライン、中段は ATR / 終値（%）、
+    下段は資産の推移です。点にカーソルを当てると、トレードの明細（決済の理由、R、MFE / MAE、
+    シグナルの日の指標の値など）が出ます。売買のルールの検算と一致しなかったトレードは、紫の × で示します。
+
+    Args:
+        portfolio (vbt.Portfolio): Backtester.run() の結果（単一銘柄）。
+        df (pd.DataFrame): 日次の株価データとインジケーターの列（Backtester.df）。
+        trades (pd.DataFrame): lib.trade_inspect.inspect_trades() の trades。
+        lines (pd.DataFrame): lib.trade_inspect.inspect_trades() の lines。
+        signals (pd.DataFrame | None): lib.trade_inspect.entry_signal_outcomes() の結果。
+            約定しなかったエントリーシグナルを灰色の点で示します。
+        title (str): チャートの題名。
+        atr_band (tuple[float, float] | None): ATR のボラティリティフィルターの下限・上限（%）。中段に線を引きます。
+
+    Returns:
+        plotly.graph_objects.Figure: チャート。
+    """
+    import plotly.graph_objects as go
+    from plotly.subplots import make_subplots
+
+    fig = make_subplots(
+        rows=3,
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.03,
+        row_heights=[0.6, 0.15, 0.25],
+        subplot_titles=["株価と売買", "ATR / 終値（%）", "資産"],
+    )
+    fig.add_trace(
+        go.Candlestick(
+            x=df.index, open=df["Open"], high=df["High"], low=df["Low"], close=df["Close"],
+            name="株価", increasing_line_color="#d62728", decreasing_line_color="#1f77b4",
+        ),  # fmt: skip
+        row=1,
+        col=1,
+    )
+    for col, color in [("short_ma", "#9467bd"), ("long_ma", "#8c564b")]:
+        if col in df.columns:
+            fig.add_trace(
+                go.Scatter(x=df.index, y=df[col], name=col, line={"color": color, "width": 1}),
+                row=1,
+                col=1,
+            )
+
+    # トレードごとの SL / TP のライン（トレーリングでは階段状に上がる）
+    for col, name, color in [("sl_line", "SL ライン", "#d62728"), ("tp_line", "TP ライン", "#2ca02c")]:
+        if not lines.empty and lines[col].notna().any():
+            xs, ys = _segments(lines, col)
+            fig.add_trace(
+                go.Scatter(
+                    x=xs, y=ys, name=name, mode="lines", line_shape="hv",
+                    line={"color": color, "width": 1, "dash": "dot"},
+                ),  # fmt: skip
+                row=1,
+                col=1,
+            )
+
+    if not trades.empty:
+        sig_cols = [c for c in trades.columns if c.startswith("sig_")]
+        entry_text = [
+            "<br>".join(
+                [f"#{row['trade_id']} 買い {row['size']:,.0f}株（{row['lots']:.0f}単元）",
+                 f"シグナルの日: {row['signal_date']:%Y-%m-%d}" if pd.notna(row["signal_date"]) else "",
+                 f"損切り幅 {row['sl_pct']:.2%} / 利確幅 {row['tp_pct']:.2%}"]
+                + [f"{c}: {row[c]:.4g}" for c in sig_cols if isinstance(row[c], float)]
+            )  # fmt: skip
+            for row in trades.to_dict("records")
+        ]
+        fig.add_trace(
+            go.Scatter(
+                x=trades["entry_time"], y=trades["entry_price"], mode="markers", name="買い",
+                marker={"symbol": "triangle-up", "size": 11, "color": "#2ca02c",
+                        "line": {"width": 1, "color": "black"}},
+                text=entry_text, hoverinfo="text+x",
+            ),  # fmt: skip
+            row=1,
+            col=1,
+        )
+        closed = trades[trades["status"] == "closed"]
+        for reason, group in closed.groupby("exit_reason", sort=False):
+            exit_text = [
+                f"#{row['trade_id']} {reason}<br>リターン {row['return']:.2%}（{row['r_multiple']:.2f}R）"
+                f"<br>保有 {row['holding_days']} 日<br>MFE {row['mfe_r']:.2f}R / MAE {row['mae_r']:.2f}R"
+                for row in group.to_dict("records")
+            ]
+            fig.add_trace(
+                go.Scatter(
+                    x=group["exit_time"], y=group["exit_price"], mode="markers", name=f"売り（{reason}）",
+                    marker={"symbol": "triangle-down", "size": 11,
+                            "color": _EXIT_COLORS.get(str(reason), "#7f7f7f"),
+                            "line": {"width": 1, "color": "black"}},
+                    text=exit_text, hoverinfo="text+x",
+                ),  # fmt: skip
+                row=1,
+                col=1,
+            )
+        mismatched = trades[~trades["rule_ok"]]
+        if not mismatched.empty:
+            fig.add_trace(
+                go.Scatter(
+                    x=mismatched["entry_time"], y=mismatched["entry_price"], mode="markers",
+                    name="ルールの検算と不一致",
+                    marker={"symbol": "x", "size": 16, "color": "#e377c2"},
+                ),  # fmt: skip
+                row=1,
+                col=1,
+            )
+
+    if signals is not None and not signals.empty:
+        # 約定しなかったエントリーシグナル。シグナルの行（約定するはずだった日）の安値の少し下に置く
+        for outcome, symbol in [("保有中", "circle-open"), ("不成立", "x-thin-open")]:
+            rows = signals[signals["outcome"] == outcome]
+            if rows.empty:
+                continue
+            days = pd.DatetimeIndex(rows["time"]).normalize()
+            lows = df["Low"].reindex(days) * 0.98
+            fig.add_trace(
+                go.Scatter(
+                    x=days, y=lows, mode="markers", name=f"買いシグナル（{outcome}）",
+                    marker={"symbol": symbol, "size": 8, "color": "#7f7f7f",
+                            "line": {"width": 1, "color": "#7f7f7f"}},
+                    text=[f"{outcome} {d}" for d in rows["detail"]], hoverinfo="text+x",
+                ),  # fmt: skip
+                row=1,
+                col=1,
+            )
+
+    if "atr" in df.columns:
+        atr_pct = df["atr"] / df["Close"] * 100
+        fig.add_trace(
+            go.Scatter(x=df.index, y=atr_pct, name="ATR %", line={"color": "#17becf", "width": 1}),
+            row=2,
+            col=1,
+        )
+        if atr_band is not None:
+            for value in atr_band:
+                fig.add_trace(
+                    go.Scatter(
+                        x=[df.index[0], df.index[-1]], y=[value, value], mode="lines",
+                        line={"color": "#7f7f7f", "width": 1, "dash": "dash"}, showlegend=False,
+                        hoverinfo="skip",
+                    ),  # fmt: skip
+                    row=2,
+                    col=1,
+                )
+
+    value = portfolio.value()
+    fig.add_trace(
+        go.Scatter(x=value.index, y=value, name="資産", line={"color": "#1f77b4", "width": 1}),
+        row=3,
+        col=1,
+    )
+
+    fig.update_layout(title=title, height=950, hovermode="closest", legend={"orientation": "h"})
+    fig.update_xaxes(rangeslider_visible=False, rangebreaks=[{"bounds": ["sat", "mon"]}])
+    return fig
+
+
+def save_trade_chart_html(fig: "go.Figure", path: str) -> None:
+    """
+    trade_chart() のチャートを、ブラウザで開ける HTML ファイルに保存します。
+
+    plotly の JavaScript をファイルに含めるので、ネットにつながっていなくても開けます。
+
+    Args:
+        fig (plotly.graph_objects.Figure): trade_chart() の結果。
+        path (str): 保存するファイルのパス。
+    """
+    fig.write_html(path, include_plotlyjs=True)
+    logger.info(f"チャートを {path} に保存しました。")
 
 
 def show(portfolio: vbt.Portfolio) -> None:

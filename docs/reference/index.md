@@ -13,6 +13,7 @@
 | [ポジションサイジング](position_sizing.md) | `lib.strategies.position_sizing` | リスク割合のサイザー |
 | [成績の指標](metrics.md) | `lib.metrics` | CAGR、シャープレシオ、約定率など |
 | [ベンチマーク](benchmark.md) | `lib.benchmark` | 買い持ちとの比較 |
+| [1銘柄の売買の検証](trade_inspect.md) | `lib.trade_inspect` | トレードの明細、決済の理由、ルールの検算 |
 | [結果の出力](report.md) | `lib.report` | 表示、CSV、Google Sheets |
 | [株価データ](data.md) | `lib.data_loader` ほか | 取得、キャッシュ、データの検査 |
 | [ユニバース](universe.md) | `lib.universe` | 銘柄リストの読み込み |

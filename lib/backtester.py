@@ -380,6 +380,8 @@ class Backtester:
         self.df: pd.DataFrame | None = None
         self.entries_series: pd.Series | None = None
         self.exits_series: pd.Series | None = None
+        # 最後の run() で vectorbt に渡した入力（足の分割後。lib.trade_inspect で売買を検証するときに使う）
+        self.sim_inputs: PreparedSignals | None = None
 
     @property
     def cost_params(self) -> dict[str, Any]:
@@ -649,8 +651,9 @@ class Backtester:
         self.exits_series = prepared.exits
 
         # 状態として保持するシグナルは日次のまま。分割はシミュレーションの入力にだけかける
+        self.sim_inputs = prepared.split_entry_day_bars(self.slippage)
         self.portfolio = vbt.Portfolio.from_signals(
-            **prepared.split_entry_day_bars(self.slippage).to_vbt_kwargs(),
+            **self.sim_inputs.to_vbt_kwargs(),
             init_cash=self.init_cash,  # 初期資金
             **self.cost_params,
             **JP_MARKET_PARAMS,

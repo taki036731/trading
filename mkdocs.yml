@@ -96,6 +96,7 @@ nav:
       - 部品を自作する: manual/custom_components.md
       - 複数銘柄・パラメータグリッド: manual/multi.md
       - 結果の見方と実行記録: manual/results.md
+      - 設定ごとの効果を見る: manual/effects.md
       - 株価データとユニバース: manual/data.md
       - GitHub Actions から実行する: actions_backtest.md
       - Google Drive への自動アップロード: rclone_github_actions_setup.md
@@ -111,6 +112,7 @@ nav:
       - ポジションサイジング: reference/position_sizing.md
       - 成績の指標: reference/metrics.md
       - ベンチマーク: reference/benchmark.md
+      - 設定ごとの効果: reference/effects.md
       - 結果の出力: reference/report.md
       - 株価データ: reference/data.md
       - ユニバース: reference/universe.md
